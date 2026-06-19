@@ -4,19 +4,17 @@ import (
 	"log"
 	"os"
 
-	amqp "github.com/rabbitmq/amqp091-go"
 	"worker/internal/consumer"
+	"worker/internal/rabbitsetup"
+	"worker/internal/store"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 func main() {
 	rabbitURL := os.Getenv("RABBIT_URL")
 	if rabbitURL == "" {
 		rabbitURL = "amqp://guest:guest@localhost:5672/"
-	}
-
-	queueName := os.Getenv("QUEUE_NAME")
-	if queueName == "" {
-		queueName = "task_events"
 	}
 
 	conn, err := amqp.Dial(rabbitURL)
@@ -31,13 +29,19 @@ func main() {
 	}
 	defer ch.Close()
 
-	taskConsumer := consumer.NewTaskConsumer(ch, queueName)
+	if err := rabbitsetup.DeclareQueues(ch); err != nil {
+		log.Fatalf("queue declare error: %v", err)
+	}
+
+	processedStore := store.NewProcessedStore()
+	jobConsumer := consumer.NewJobConsumer(ch, processedStore)
 
 	log.Println("worker connected to RabbitMQ")
 	log.Println("rabbit url:", rabbitURL)
-	log.Println("queue name:", queueName)
+	log.Println("main queue:", rabbitsetup.TaskJobsQueue)
+	log.Println("dlq:", rabbitsetup.TaskJobsDLQ)
 
-	if err := taskConsumer.Consume(); err != nil {
+	if err := jobConsumer.Consume(); err != nil {
 		log.Fatalf("consumer error: %v", err)
 	}
 }

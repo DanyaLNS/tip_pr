@@ -2,76 +2,112 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"tasks/internal/jobs"
 	"tasks/internal/publisher"
-	"tasks/internal/service"
 )
 
 type Handler struct {
-	service   *service.TaskService
-	publisher *publisher.TaskPublisher
+	publisher *publisher.JobPublisher
 }
 
-func NewHandler(service *service.TaskService, publisher *publisher.TaskPublisher) *Handler {
+type ProcessTaskRequest struct {
+	TaskID string `json:"task_id"`
+}
+
+type ProcessTaskResponse struct {
+	Status    string `json:"status"`
+	TaskID    string `json:"task_id"`
+	MessageID string `json:"message_id"`
+}
+
+func NewHandler(publisher *publisher.JobPublisher) *Handler {
 	return &Handler{
-		service:   service,
 		publisher: publisher,
 	}
 }
 
-func (h *Handler) Tasks(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		h.ListTasks(w, r)
-	case http.MethodPost:
-		h.CreateTask(w, r)
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (h *Handler) ListTasks(w http.ResponseWriter, r *http.Request) {
-	tasks := h.service.ListTasks()
-
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-
-	_ = json.NewEncoder(w).Encode(tasks)
-}
-
-func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
-	var input service.CreateTaskInput
-
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+func (h *Handler) ProcessTaskJob(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{
+			"error": "method not allowed",
+		})
 		return
 	}
 
-	input.Title = strings.TrimSpace(input.Title)
-	if input.Title == "" {
-		http.Error(w, "title is required", http.StatusBadRequest)
+	var req ProcessTaskRequest
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "bad json",
+		})
 		return
 	}
 
-	task := h.service.CreateTask(input)
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	if req.TaskID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "task_id is required",
+		})
+		return
+	}
 
-	requestID := r.Header.Get("X-Request-ID")
+	messageID, err := randomID()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "failed to generate message id",
+		})
+		return
+	}
+
+	job := jobs.TaskJob{
+		Job:       "process_task",
+		TaskID:    req.TaskID,
+		Attempt:   1,
+		MessageID: messageID,
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	if err := h.publisher.PublishTaskCreated(ctx, task.ID, requestID); err != nil {
-		log.Printf("publish task.created failed task_id=%s error=%v", task.ID, err)
-	} else {
-		log.Printf("published task.created task_id=%s request_id=%s", task.ID, requestID)
+	if err := h.publisher.PublishJob(ctx, job); err != nil {
+		log.Printf("publish job failed task_id=%s message_id=%s error=%v", job.TaskID, job.MessageID, err)
+
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "failed to publish job",
+		})
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusCreated)
+	log.Printf("published job=%s task_id=%s attempt=%d message_id=%s", job.Job, job.TaskID, job.Attempt, job.MessageID)
 
-	_ = json.NewEncoder(w).Encode(task)
+	writeJSON(w, http.StatusAccepted, ProcessTaskResponse{
+		Status:    "accepted",
+		TaskID:    job.TaskID,
+		MessageID: job.MessageID,
+	})
+}
+
+func randomID() (string, error) {
+	buf := make([]byte, 16)
+
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(buf), nil
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(statusCode)
+
+	_ = json.NewEncoder(w).Encode(data)
 }

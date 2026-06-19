@@ -8,7 +8,6 @@ import (
 	"tasks/internal/amqpclient"
 	"tasks/internal/httpapi"
 	"tasks/internal/publisher"
-	"tasks/internal/service"
 )
 
 func main() {
@@ -19,7 +18,7 @@ func main() {
 
 	queueName := os.Getenv("QUEUE_NAME")
 	if queueName == "" {
-		queueName = "task_events"
+		queueName = "task_jobs"
 	}
 
 	port := os.Getenv("TASKS_PORT")
@@ -36,17 +35,16 @@ func main() {
 	}
 	defer ch.Close()
 
-	taskPublisher := publisher.NewTaskPublisher(ch, queueName)
+	jobPublisher := publisher.NewJobPublisher(ch, queueName)
 
-	if err := taskPublisher.EnsureQueue(); err != nil {
+	if err := jobPublisher.EnsureQueue(); err != nil {
 		log.Fatalf("queue declare error: %v", err)
 	}
 
-	taskService := service.NewTaskService()
-	handler := httpapi.NewHandler(taskService, taskPublisher)
+	handler := httpapi.NewHandler(jobPublisher)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/tasks", handler.Tasks)
+	mux.HandleFunc("/v1/jobs/process-task", handler.ProcessTaskJob)
 
 	addr := ":" + port
 

@@ -2,35 +2,39 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
-	"go.uber.org/zap"
+	"pr4/internal/metrics"
 )
 
-func LoggingMiddleware(log *zap.Logger, next http.Handler) http.Handler {
+func MetricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 
 		lrw := NewLoggingResponseWriter(w)
-		requestID := time.Now().UnixNano()
-
-		log.Info("incoming request",
-			zap.Int64("request_id", requestID),
-			zap.String("method", r.Method),
-			zap.String("path", r.URL.Path),
-			zap.String("remote_addr", r.RemoteAddr),
-		)
 
 		next.ServeHTTP(lrw, r)
 
-		duration := time.Since(start)
+		duration := time.Since(start).Seconds()
+		path := r.URL.Path
 
-		log.Info("request completed",
-			zap.Int64("request_id", requestID),
-			zap.String("method", r.Method),
-			zap.String("path", r.URL.Path),
-			zap.Int("status_code", lrw.StatusCode()),
-			zap.Duration("duration", duration),
-		)
+		metrics.HttpRequestsTotal.
+			WithLabelValues(r.Method, path).
+			Inc()
+
+		metrics.HttpRequestDuration.
+			WithLabelValues(r.Method, path).
+			Observe(duration)
+
+		if lrw.StatusCode() >= 400 {
+			metrics.HttpErrorsTotal.
+				WithLabelValues(
+					r.Method,
+					path,
+					strconv.Itoa(lrw.StatusCode()),
+				).
+				Inc()
+		}
 	})
 }

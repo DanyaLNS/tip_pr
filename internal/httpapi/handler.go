@@ -1,79 +1,148 @@
 package httpapi
 
 import (
-	"database/sql"
-	"encoding/json"
-	"errors"
+	"html/template"
 	"net/http"
-	"strconv"
+	"strings"
 
-	"pr5/internal/student"
+	"pr6/internal/auth"
+	"pr6/internal/store"
 )
 
 type Handler struct {
-	repo *student.Repo
-	stmt *sql.Stmt
+	store       *store.Store
+	profileTmpl *template.Template
+	helloTmpl   *template.Template
 }
 
-func NewHandler(repo *student.Repo, stmt *sql.Stmt) *Handler {
-	return &Handler{
-		repo: repo,
-		stmt: stmt,
-	}
-}
-
-func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"status": "ok",
-		"scheme": "https",
-	})
-}
-
-func (h *Handler) GetStudentByID(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	rawID := r.URL.Query().Get("id")
-	if rawID == "" {
-		http.Error(w, "id is required", http.StatusBadRequest)
-		return
-	}
-
-	id, err := strconv.ParseInt(rawID, 10, 64)
-	if err != nil || id <= 0 {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-
-	var st student.Student
-
-	err = h.stmt.QueryRow(id).Scan(
-		&st.ID,
-		&st.FullName,
-		&st.StudyGroup,
-		&st.Email,
-	)
-
+func NewHandler(s *store.Store) (*Handler, error) {
+	profileTmpl, err := template.ParseFiles("templates/profile.html")
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "student not found", http.StatusNotFound)
+		return nil, err
+	}
+
+	helloTmpl, err := template.ParseFiles("templates/hello.html")
+	if err != nil {
+		return nil, err
+	}
+
+	return &Handler{
+		store:       s,
+		profileTmpl: profileTmpl,
+		helloTmpl:   helloTmpl,
+	}, nil
+}
+
+func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	sessionID, err := auth.RandomToken(16)
+	if err != nil {
+		http.Error(w, "failed to create session", http.StatusInternalServerError)
+		return
+	}
+
+	csrfToken, err := auth.RandomToken(16)
+	if err != nil {
+		http.Error(w, "failed to create csrf token", http.StatusInternalServerError)
+		return
+	}
+
+	h.store.Save(&store.UserProfile{
+		SessionID: sessionID,
+		Name:      "Студент",
+		CSRFToken: csrfToken,
+	})
+
+	auth.SetSessionCookie(w, sessionID)
+
+	http.Redirect(w, r, "/profile", http.StatusFound)
+}
+
+func (h *Handler) Profile(w http.ResponseWriter, r *http.Request) {
+	sessionID, err := auth.ReadSessionCookie(r)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	profile, ok := h.store.Get(sessionID)
+	if !ok {
+		http.Error(w, "session not found", http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		data := struct {
+			Name      string
+			CSRFToken string
+		}{
+			Name:      profile.Name,
+			CSRFToken: profile.CSRFToken,
+		}
+
+		if err := h.profileTmpl.Execute(w, data); err != nil {
+			http.Error(w, "template error", http.StatusInternalServerError)
 			return
 		}
 
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+	case http.MethodPost:
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+
+		tokenFromForm := r.FormValue("csrf_token")
+		if tokenFromForm == "" || tokenFromForm != profile.CSRFToken {
+			http.Error(w, "invalid csrf token", http.StatusForbidden)
+			return
+		}
+
+		name := strings.TrimSpace(r.FormValue("name"))
+		if name == "" {
+			http.Error(w, "name is required", http.StatusBadRequest)
+			return
+		}
+
+		h.store.UpdateName(sessionID, name)
+
+		http.Redirect(w, r, "/hello", http.StatusFound)
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (h *Handler) Hello(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	sessionID, err := auth.ReadSessionCookie(r)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 
-	_ = json.NewEncoder(w).Encode(st)
+	profile, ok := h.store.Get(sessionID)
+	if !ok {
+		http.Error(w, "session not found", http.StatusUnauthorized)
+		return
+	}
+
+	data := struct {
+		Name string
+	}{
+		Name: profile.Name,
+	}
+
+	if err := h.helloTmpl.Execute(w, data); err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
 }

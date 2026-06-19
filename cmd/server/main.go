@@ -1,63 +1,31 @@
 package main
 
 import (
-	"crypto/tls"
-	"database/sql"
 	"log"
 	"net/http"
 
-	_ "github.com/lib/pq"
-
-	"pr5/internal/config"
-	"pr5/internal/httpapi"
-	"pr5/internal/student"
+	"pr6/internal/httpapi"
+	"pr6/internal/store"
 )
 
 func main() {
-	cfg := config.New()
+	st := store.New()
 
-	db, err := sql.Open("postgres", cfg.DSN)
+	handler, err := httpapi.NewHandler(st)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer db.Close()
-
-	if err := db.Ping(); err != nil {
-		log.Fatal(err)
-	}
-
-	repo := student.NewRepo(db)
-
-	stmt, err := repo.PrepareGetByID()
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer stmt.Close()
-
-	handler := httpapi.NewHandler(repo, stmt)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", handler.Health)
-	mux.HandleFunc("/students", handler.GetStudentByID)
 
-	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
-	if err != nil {
-		log.Fatal(err)
-	}
+	mux.HandleFunc("/login", handler.Login)
+	mux.HandleFunc("/profile", handler.Profile)
+	mux.HandleFunc("/hello", handler.Hello)
 
-	tlsConfig := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-	}
+	log.Println("server started on http://localhost:8080")
+	log.Println("open http://localhost:8080/login")
 
-	server := &http.Server{
-		Addr:      cfg.Addr,
-		Handler:   mux,
-		TLSConfig: tlsConfig,
-	}
-
-	log.Println("HTTPS server started on https://localhost:8443")
-
-	if err := server.ListenAndServeTLS("", ""); err != nil {
+	if err := http.ListenAndServe(":8080", mux); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -1,43 +1,66 @@
 package student
 
-import "errors"
+import (
+	"database/sql"
+	"errors"
+)
 
 var ErrStudentNotFound = errors.New("student not found")
 
 type Repo struct {
-	data map[int64]Student
+	db *sql.DB
 }
 
-func NewRepo() *Repo {
+func NewRepo(db *sql.DB) *Repo {
 	return &Repo{
-		data: map[int64]Student{
-			1: {
-				ID:       1,
-				FullName: "Иванов Иван Иванович",
-				Group:    "ИВБО-01-25",
-				Email:    "ivanov@example.com",
-			},
-			2: {
-				ID:       2,
-				FullName: "Петрова Мария Сергеевна",
-				Group:    "ИВБО-02-25",
-				Email:    "petrova@example.com",
-			},
-			3: {
-				ID:       3,
-				FullName: "Сидоров Алексей Андреевич",
-				Group:    "ИВБО-03-25",
-				Email:    "sidorov@example.com",
-			},
-		},
+		db: db,
 	}
 }
 
-func (r *Repo) GetByID(id int64) (Student, error) {
-	st, ok := r.data[id]
-	if !ok {
-		return Student{}, ErrStudentNotFound
+// UnsafeGetByID — небезопасный пример.
+// Такой способ показан только для демонстрации SQL-инъекции.
+// В реальном коде так делать нельзя.
+func (r *Repo) UnsafeGetByID(rawID string) (*Student, error) {
+	query := "SELECT id, full_name, study_group, email FROM students WHERE id = " + rawID
+
+	row := r.db.QueryRow(query)
+
+	var st Student
+	err := row.Scan(&st.ID, &st.FullName, &st.StudyGroup, &st.Email)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrStudentNotFound
+		}
+
+		return nil, err
 	}
 
-	return st, nil
+	return &st, nil
+}
+
+// GetByID — безопасный вариант через параметризованный SQL-запрос.
+func (r *Repo) GetByID(id int64) (*Student, error) {
+	row := r.db.QueryRow(
+		"SELECT id, full_name, study_group, email FROM students WHERE id = $1",
+		id,
+	)
+
+	var st Student
+	err := row.Scan(&st.ID, &st.FullName, &st.StudyGroup, &st.Email)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrStudentNotFound
+		}
+
+		return nil, err
+	}
+
+	return &st, nil
+}
+
+// PrepareGetByID создаёт prepared statement для повторного безопасного запроса.
+func (r *Repo) PrepareGetByID() (*sql.Stmt, error) {
+	return r.db.Prepare(
+		"SELECT id, full_name, study_group, email FROM students WHERE id = $1",
+	)
 }
